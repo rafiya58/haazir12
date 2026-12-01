@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 
 interface OrderRow {
   id: string; status: string; total: number; pickup_code: string; created_at: string;
-  restaurants: { name: string; emoji: string | null } | null;
+  restaurants: { name: string; emoji: string | null; university_id: string } | null;
 }
 
 const STATUS_COLORS: Record<string, string> = {
@@ -22,30 +22,63 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 const MyOrders = () => {
-  const { user } = useAuth();
+  const { user, studentUniversityIds } = useAuth();
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!user) return;
-    const load = async () => {
-      const { data } = await supabase
-        .from("orders")
-        .select("id,status,total,pickup_code,created_at,restaurants(name,emoji)")
-        .eq("student_id", user.id)
-        .order("created_at", { ascending: false });
-      setOrders((data as unknown as OrderRow[]) ?? []);
+    if (!user) {
+      setOrders([]);
       setLoading(false);
+      return;
+    }
+    let active = true;
+    const load = async () => {
+      if (studentUniversityIds.length === 0) {
+        setOrders([]);
+        setLoadError(null);
+        setLoading(false);
+        return;
+      }
+      try {
+        const { data, error } = await supabase
+          .from("orders")
+          .select("id,status,total,pickup_code,created_at,restaurants!inner(name,emoji,university_id)")
+          .eq("student_id", user.id)
+          .in("restaurants.university_id", studentUniversityIds)
+          .order("created_at", { ascending: false });
+        if (!active) return;
+        if (error) {
+          console.error("Unable to load student orders:", error.message);
+          setLoadError("Your orders could not be loaded. Please refresh and try again.");
+          setOrders([]);
+        } else {
+          setLoadError(null);
+          setOrders((data as unknown as OrderRow[]) ?? []);
+        }
+      } catch (error) {
+        if (!active) return;
+        console.error("Unable to load student orders:", error);
+        setLoadError("Your orders could not be loaded. Please refresh and try again.");
+        setOrders([]);
+      } finally {
+        if (active) setLoading(false);
+      }
     };
-    load();
+    setLoading(true);
+    void load();
 
     const channel = supabase
-      .channel("my-orders")
+      .channel(`my-orders-${user.id}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "orders", filter: `student_id=eq.${user.id}` },
-        () => load())
+        () => { void load(); })
       .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  }, [user]);
+    return () => {
+      active = false;
+      supabase.removeChannel(channel);
+    };
+  }, [user, studentUniversityIds]);
 
   return (
     <div className="min-h-screen bg-background">
@@ -56,6 +89,12 @@ const MyOrders = () => {
 
         {loading ? (
           <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-forest" /></div>
+        ) : loadError ? (
+          <Card role="alert" className="mt-6 p-8 text-center text-sm text-destructive">{loadError}</Card>
+        ) : studentUniversityIds.length === 0 ? (
+          <Card className="mt-6 p-8 text-center text-sm text-muted-foreground">
+            Your account is not linked to a university yet. Please contact your campus administrator.
+          </Card>
         ) : orders.length === 0 ? (
           <Card className="mt-6 flex flex-col items-center p-10 text-center">
             <Receipt className="h-8 w-8 text-muted-foreground" />

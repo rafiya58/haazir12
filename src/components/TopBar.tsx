@@ -6,9 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 
 export const TopBar = () => {
-  const { user, roles, activeMode, switchMode, signOut } = useAuth();
+  const { user, roles, activeMode, switchMode, signOut, studentUniversityIds } = useAuth();
   const navigate = useNavigate();
-  const cartCount = useCart((s) => s.items.reduce((n, i) => n + i.quantity, 0));
+  const cartCount = useCart((s) => (
+    user && s.ownerUserId === user.id && s.universityId && studentUniversityIds.includes(s.universityId)
+      ? s.items.reduce((n, i) => n + i.quantity, 0)
+      : 0
+  ));
 
   const isStudent = roles.includes("student") && (!roles.includes("vendor") || activeMode === "student");
   const isVendor = roles.includes("vendor") && (!roles.includes("student") || activeMode === "vendor");

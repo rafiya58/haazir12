@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { QRCodeSVG } from "qrcode.react";
 import { CheckCircle2, Clock, ChefHat, Bell, Loader2, ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/context/AuthContext";
 
 interface Order {
   id: string; status: string; total: number; pickup_code: string; notes: string | null; created_at: string; restaurant_id: string; pickup_time: string | null; service_fee: number;
@@ -23,33 +24,83 @@ const STATUS_FLOW = [
 
 const OrderConfirmation = () => {
   const { id } = useParams<{ id: string }>();
+  const { user, studentUniversityIds } = useAuth();
   const [order, setOrder] = useState<Order | null>(null);
   const [items, setItems] = useState<OrderItem[]>([]);
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!id) return;
-    (async () => {
-      const { data: o } = await supabase.from("orders").select("*").eq("id", id).maybeSingle();
-      if (!o) { setLoading(false); return; }
+    if (!id || !user) {
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    setLoadError(null);
+
+    const loadOrder = async () => {
+      if (studentUniversityIds.length === 0) {
+        setOrder(null);
+        setItems([]);
+        setRestaurant(null);
+        setLoading(false);
+        return;
+      }
+      const { data: o, error: orderError } = await supabase
+        .from("orders")
+        .select("*,restaurants!inner(university_id)")
+        .eq("id", id)
+        .eq("student_id", user.id)
+        .in("restaurants.university_id", studentUniversityIds)
+        .maybeSingle();
+      if (!active) return;
+      if (orderError) {
+        console.error("Unable to load order:", orderError.message);
+        setLoadError("This order could not be loaded. Please refresh and try again.");
+        setLoading(false);
+        return;
+      }
+      if (!o) {
+        setOrder(null);
+        setLoading(false);
+        return;
+      }
       setOrder(o as Order);
-      const [{ data: it }, { data: r }] = await Promise.all([
+      const [{ data: it, error: itemsError }, { data: r, error: restaurantError }] = await Promise.all([
         supabase.from("order_items").select("*").eq("order_id", id),
         supabase.from("restaurants").select("name,emoji").eq("id", o.restaurant_id).maybeSingle(),
       ]);
-      setItems((it as OrderItem[]) ?? []);
-      setRestaurant((r as Restaurant) ?? null);
+      if (!active) return;
+      if (itemsError || restaurantError) {
+        console.error("Unable to load order details:", itemsError?.message ?? restaurantError?.message);
+        setLoadError("Order details could not be loaded. Please refresh and try again.");
+      } else {
+        setItems((it as OrderItem[]) ?? []);
+        setRestaurant((r as Restaurant) ?? null);
+      }
       setLoading(false);
-    })();
+    };
+    void loadOrder().catch((error: unknown) => {
+      if (!active) return;
+      console.error("Unable to load order:", error);
+      setLoadError("This order could not be loaded. Please refresh and try again.");
+      setLoading(false);
+    });
 
     const channel = supabase
       .channel(`order-${id}`)
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "orders", filter: `id=eq.${id}` },
-        (payload) => setOrder(payload.new as Order))
+        (payload) => {
+          if (active) setOrder(payload.new as Order);
+        })
       .subscribe();
-    return () => { supabase.removeChannel(channel); };
-  }, [id]);
+    return () => {
+      active = false;
+      supabase.removeChannel(channel);
+    };
+  }, [id, studentUniversityIds, user]);
 
   if (loading) {
     return (
@@ -63,7 +114,17 @@ const OrderConfirmation = () => {
     return (
       <div className="min-h-screen bg-background">
         <TopBar />
-        <p className="container py-20 text-center text-muted-foreground">Order not found.</p>
+        <p role={loadError ? "alert" : undefined} className={`container py-20 text-center ${loadError ? "text-destructive" : "text-muted-foreground"}`}>
+          {loadError ?? "Order not found."}
+        </p>
+      </div>
+    );
+  }
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-background">
+        <TopBar />
+        <p role="alert" className="container py-20 text-center text-destructive">{loadError}</p>
       </div>
     );
   }

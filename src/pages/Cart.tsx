@@ -33,29 +33,120 @@ const formatSlot = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minu
 const Cart = () => {
   const navigate = useNavigate();
   const cart = useCart();
-  const { user } = useAuth();
+  const { user, studentUniversityIds } = useAuth();
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [pickupIso, setPickupIso] = useState<string>("");
   const [now, setNow] = useState(() => new Date());
 
   // Payment proof state
-  const [proofFile, setProofFile] = useState<File | null>(null);
   const [proofPreview, setProofPreview] = useState<string | null>(null);
   const [proofUrl, setProofUrl] = useState<string | null>(null);
+  const [proofTotal, setProofTotal] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [menuChecking, setMenuChecking] = useState(true);
+  const [menuError, setMenuError] = useState<string | null>(null);
+  const [restaurantOpen, setRestaurantOpen] = useState(false);
+  const cartOwnerUserId = cart.ownerUserId;
+  const cartUniversityId = cart.universityId;
+  const cartItemCount = cart.items.length;
+  const clearCart = cart.clear;
+  const updateCartItem = cart.updateItem;
+
+  const cartMatchesStudent = Boolean(
+    user &&
+    cartOwnerUserId === user.id &&
+    cartUniversityId &&
+    studentUniversityIds.includes(cartUniversityId),
+  );
+  const items = cartMatchesStudent ? cart.items : [];
+  const vendorId = items[0]?.restaurantId;
+  const vendorName = items[0]?.restaurantName;
+  const itemIds = items.map((item) => item.id).sort().join(",");
 
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 30_000);
     return () => clearInterval(t);
   }, []);
 
+  useEffect(() => {
+    if (cartItemCount > 0 && !cartMatchesStudent) clearCart();
+  }, [cartItemCount, cartMatchesStudent, clearCart]);
+
+  useEffect(() => {
+    return () => {
+      if (proofPreview) URL.revokeObjectURL(proofPreview);
+    };
+  }, [proofPreview]);
+
+  useEffect(() => {
+    if (!cartMatchesStudent || !vendorId || !cartUniversityId) {
+      setMenuChecking(false);
+      setMenuError(null);
+      setRestaurantOpen(false);
+      return;
+    }
+
+    let active = true;
+    setMenuChecking(true);
+    setMenuError(null);
+
+    const validateCart = async () => {
+      const [{ data: restaurant, error: restaurantError }, { data: menuItems, error: menuError }] = await Promise.all([
+        supabase
+          .from("restaurants")
+          .select("id,is_open")
+          .eq("id", vendorId)
+          .eq("university_id", cartUniversityId)
+          .maybeSingle(),
+        supabase
+          .from("menu_items")
+          .select("id,name,price,is_available")
+          .eq("restaurant_id", vendorId)
+          .in("id", itemIds.split(",").filter(Boolean)),
+      ]);
+
+      if (!active) return;
+      if (restaurantError || menuError) {
+        console.error("Unable to validate the cart:", restaurantError?.message ?? menuError?.message);
+        setMenuError("We couldn't check current menu availability. Please refresh and try again.");
+        setMenuChecking(false);
+        return;
+      }
+      if (!restaurant) {
+        setMenuError("This restaurant is no longer available at your university.");
+        setMenuChecking(false);
+        return;
+      }
+
+      setRestaurantOpen(restaurant.is_open);
+      const currentItems = new Map((menuItems ?? []).map((item) => [item.id, item]));
+      itemIds.split(",").filter(Boolean).forEach((itemId) => {
+        const current = currentItems.get(itemId);
+        updateCartItem(itemId, current
+          ? { name: current.name, price: Number(current.price), isAvailable: current.is_available }
+          : { isAvailable: false });
+      });
+      setMenuChecking(false);
+    };
+
+    void validateCart().catch((error: unknown) => {
+      if (!active) return;
+      console.error("Unable to validate the cart:", error);
+      setMenuError("We couldn't check current menu availability. Please refresh and try again.");
+      setMenuChecking(false);
+    });
+
+    return () => { active = false; };
+  }, [cartMatchesStudent, cartUniversityId, itemIds, updateCartItem, vendorId]);
+
   const slots = useMemo(() => {
     const earliest = ceilToInterval(new Date(now.getTime() + MIN_LEAD_MIN * 60_000), SLOT_INTERVAL_MIN);
     const out: Date[] = [];
-    for (let i = 0; i < MAX_LOOKAHEAD_MIN / SLOT_INTERVAL_MIN; i++) {
-      out.push(new Date(earliest.getTime() + i * SLOT_INTERVAL_MIN * 60_000));
+    const latest = now.getTime() + MAX_LOOKAHEAD_MIN * 60_000;
+    for (let slot = earliest.getTime(); slot <= latest; slot += SLOT_INTERVAL_MIN * 60_000) {
+      out.push(new Date(slot));
     }
     return out;
   }, [now]);
@@ -68,10 +159,8 @@ const Cart = () => {
     }
   }, [slots, pickupIso]);
 
-  const subtotal = cart.total();
-  const total = subtotal + (cart.items.length > 0 ? SERVICE_FEE : 0);
-  const vendorId = cart.items[0]?.restaurantId;
-  const vendorName = cart.items[0]?.restaurantName;
+  const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const total = subtotal + (items.length > 0 ? SERVICE_FEE : 0);
 
   const handleProofSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -82,6 +171,8 @@ const Cart = () => {
     }
     setUploading(true);
     setProofUrl(null);
+    setProofTotal(null);
+    const proofForTotal = total;
 
     try {
       const compressed = await imageCompression(file, {
@@ -99,9 +190,9 @@ const Cart = () => {
       if (upErr) throw upErr;
 
       const { data: pub } = supabase.storage.from("payment-proofs").getPublicUrl(filePath);
-      setProofFile(compressed as File);
       setProofPreview(URL.createObjectURL(compressed));
       setProofUrl(pub.publicUrl);
+      setProofTotal(proofForTotal);
       toast.success("Payment proof uploaded");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Upload failed";
@@ -111,51 +202,50 @@ const Cart = () => {
     }
   };
 
-  const copyAccount = () => {
-    navigator.clipboard.writeText(BANK_DETAILS.account);
-    toast.success("Account number copied");
+  const copyAccount = async () => {
+    try {
+      await navigator.clipboard.writeText(BANK_DETAILS.account);
+      toast.success("Account number copied");
+    } catch {
+      toast.error("Could not copy the account number");
+    }
   };
 
   const placeOrder = async () => {
-    if (!user || !vendorId || cart.items.length === 0) return;
-    if (!pickupIso) { toast.error("Please pick a pickup time"); return; }
-    if (!proofUrl) { toast.error("Please upload your payment receipt to confirm"); return; }
-    setSubmitting(true);
-
-    const { data: order, error: orderErr } = await supabase
-      .from("orders")
-      .insert({
-        student_id: user.id,
-        restaurant_id: vendorId,
-        total,
-        service_fee: SERVICE_FEE,
-        pickup_time: pickupIso,
-        notes: notes.trim() || null,
-        payment_proof_url: proofUrl,
-      })
-      .select()
-      .single();
-
-    if (orderErr || !order) {
-      setSubmitting(false);
-      toast.error(orderErr?.message ?? "Could not place order");
+    if (!user || !cartMatchesStudent || !vendorId || items.length === 0) return;
+    if (menuChecking || menuError || !restaurantOpen || items.some((item) => !item.isAvailable)) {
+      toast.error("Please resolve the menu availability issues before placing your order");
       return;
     }
+    if (!pickupIso) { toast.error("Please pick a pickup time"); return; }
+    if (!proofUrl || proofTotal !== total) {
+      toast.error("Please upload a payment receipt for the current total");
+      return;
+    }
+    setSubmitting(true);
 
-    const itemRows = cart.items.map((i) => ({
-      order_id: order.id, menu_item_id: i.id, item_name: i.name,
-      unit_price: i.price, quantity: i.quantity,
-    }));
-    const { error: itemsErr } = await supabase.from("order_items").insert(itemRows);
+    try {
+      const { data: orderId, error } = await supabase.rpc("place_student_order", {
+        _restaurant_id: vendorId,
+        _items: items.map((item) => ({ menu_item_id: item.id, quantity: item.quantity })),
+        _pickup_time: pickupIso,
+        _notes: notes.trim() || null,
+        _payment_proof_url: proofUrl,
+      });
+      if (error) throw error;
+      if (!orderId) throw new Error("The order could not be confirmed. Please try again.");
 
-    setSubmitting(false);
-    if (itemsErr) { toast.error(itemsErr.message); return; }
-    cart.clear();
-    toast.success("Order placed!");
-    navigate(`/order/${order.id}`);
+      cart.clear();
+      toast.success("Order placed!");
+      navigate(`/order/${orderId}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not place order");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  if (cart.items.length === 0) {
+  if (items.length === 0) {
     return (
       <div className="min-h-screen bg-background">
         <TopBar />
@@ -173,7 +263,8 @@ const Cart = () => {
     );
   }
 
-  const canConfirm = !!proofUrl && !!pickupIso && !submitting && !uploading;
+  const canConfirm = !!proofUrl && proofTotal === total && !!pickupIso && !submitting && !uploading && !menuChecking &&
+    !menuError && restaurantOpen && items.every((item) => item.isAvailable);
 
   return (
     <div className="min-h-screen bg-background">
@@ -183,18 +274,21 @@ const Cart = () => {
         <p className="mt-1 text-sm text-muted-foreground">From <span className="font-medium text-forest">{vendorName}</span></p>
 
         <Card className="mt-6 divide-y">
-          {cart.items.map((item) => (
+          {items.map((item) => (
             <div key={item.id} className="flex items-center gap-3 p-4">
               <div className="flex-1 min-w-0">
                 <p className="truncate font-medium text-navy">{item.name}</p>
                 <p className="text-xs text-muted-foreground">Rs {item.price.toFixed(0)} each</p>
+                {!item.isAvailable && (
+                  <p className="mt-1 text-xs font-medium text-destructive">No longer available — remove to continue</p>
+                )}
               </div>
               <div className="flex items-center gap-1 rounded-full border bg-background px-1 py-0.5">
                 <Button onClick={() => cart.updateQty(item.id, item.quantity - 1)} size="icon" variant="ghost" className="h-7 w-7 rounded-full">
                   <Minus className="h-3.5 w-3.5" />
                 </Button>
                 <span className="w-5 text-center text-sm font-semibold">{item.quantity}</span>
-                <Button onClick={() => cart.updateQty(item.id, item.quantity + 1)} size="icon" variant="ghost" className="h-7 w-7 rounded-full">
+                <Button onClick={() => cart.updateQty(item.id, item.quantity + 1)} disabled={item.quantity >= 99} size="icon" variant="ghost" className="h-7 w-7 rounded-full">
                   <Plus className="h-3.5 w-3.5" />
                 </Button>
               </div>
@@ -205,6 +299,16 @@ const Cart = () => {
             </div>
           ))}
         </Card>
+
+        {menuChecking && (
+          <p className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" /> Checking current menu prices and availability…
+          </p>
+        )}
+        {menuError && <p role="alert" className="mt-3 text-sm text-destructive">{menuError}</p>}
+        {!menuChecking && !menuError && !restaurantOpen && (
+          <p role="alert" className="mt-3 text-sm text-destructive">This restaurant is currently closed.</p>
+        )}
 
         <Card className="mt-4 p-4">
           <Label htmlFor="pickup-time" className="flex items-center gap-1.5 text-sm font-semibold text-navy">
@@ -304,12 +408,17 @@ const Cart = () => {
               <div className="space-y-2">
                 <div className="relative overflow-hidden rounded-lg border">
                   <img src={proofPreview} alt="Payment proof" className="max-h-64 w-full object-contain bg-muted" />
-                  {proofUrl && (
+                  {proofUrl && proofTotal === total && (
                     <div className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-forest px-2 py-1 text-xs font-semibold text-primary-foreground shadow-elevated">
                       <CheckCircle2 className="h-3 w-3" /> Uploaded
                     </div>
                   )}
                 </div>
+                {proofUrl && proofTotal !== total && (
+                  <p role="alert" className="text-xs text-destructive">
+                    The total changed after this receipt was uploaded. Upload a new receipt for Rs {total.toFixed(0)}.
+                  </p>
+                )}
                 <Button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -327,7 +436,7 @@ const Cart = () => {
 
         <Button onClick={placeOrder} disabled={!canConfirm} variant="cta" size="lg" className="mt-4 w-full">
           {submitting ? <Loader2 className="h-5 w-5 animate-spin" /> :
-            !proofUrl ? "Upload payment proof to confirm" : "Confirm pre-order"}
+            !proofUrl || proofTotal !== total ? "Upload payment proof to confirm" : "Confirm pre-order"}
         </Button>
       </section>
     </div>

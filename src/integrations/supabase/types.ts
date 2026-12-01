@@ -342,6 +342,16 @@ export type Database = {
         Args: { _role: Database["public"]["Enums"]["app_role"]; _university_id: string; _user_id: string }
         Returns: boolean
       }
+      place_student_order: {
+        Args: {
+          _items: Json
+          _notes: string | null
+          _payment_proof_url: string
+          _pickup_time: string
+          _restaurant_id: string
+        }
+        Returns: string
+      }
       review_vendor_application: {
         Args: { _application_id: string; _decision: string; _review_note?: string }
         Returns: undefined

@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import gyroverseLogo from "@/assets/gyroverse-logo.jpeg";
 
 interface Restaurant {
-  id: string; name: string; slug: string; emoji: string | null; cuisine: string | null; is_open: boolean;
+  id: string; name: string; slug: string; emoji: string | null; cuisine: string | null; is_open: boolean; university_id: string;
 }
 interface MenuItem {
   id: string; name: string; description: string | null; image_url: string | null; price: number; category: string; is_available: boolean; restaurant_id: string;
@@ -21,38 +21,68 @@ interface MenuItem {
 const RestaurantMenu = () => {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
-  const { studentUniversityIds } = useAuth();
+  const { studentUniversityIds, user } = useAuth();
   const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
   const [items, setItems] = useState<MenuItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const cart = useCart();
-  const cartItemsForVendor = cart.items.filter((i) => restaurant && i.restaurantId === restaurant.id);
+  const cartItemsForVendor = cart.ownerUserId === user?.id
+    ? cart.items.filter((i) => restaurant && i.restaurantId === restaurant.id && i.universityId === restaurant.university_id)
+    : [];
 
   useEffect(() => {
     if (!slug) return;
     if (studentUniversityIds.length === 0) {
       setRestaurant(null);
       setItems([]);
+      setLoadError(null);
       setLoading(false);
       return;
     }
     let restaurantId: string | null = null;
     let active = true;
     setLoading(true);
+    setLoadError(null);
 
-    (async () => {
-      const { data: r } = await supabase
-        .from("restaurants").select("*").eq("slug", slug).in("university_id", studentUniversityIds).maybeSingle();
-      if (!active) return;
-      if (!r) { setLoading(false); return; }
-      setRestaurant(r as Restaurant);
-      restaurantId = r.id;
-      const { data: m } = await supabase
-        .from("menu_items").select("*").eq("restaurant_id", r.id).order("category").order("name");
-      if (!active) return;
-      setItems((m as MenuItem[]) ?? []);
-      setLoading(false);
-    })();
+    const loadMenu = async () => {
+      try {
+        const { data: r, error: restaurantError } = await supabase
+          .from("restaurants").select("*").eq("slug", slug).in("university_id", studentUniversityIds).maybeSingle();
+        if (!active) return;
+        if (restaurantError) {
+          console.error("Unable to load restaurant:", restaurantError.message);
+          setLoadError("This restaurant could not be loaded. Please refresh and try again.");
+          setLoading(false);
+          return;
+        }
+        if (!r) {
+          setRestaurant(null);
+          setItems([]);
+          setLoading(false);
+          return;
+        }
+        setRestaurant(r as Restaurant);
+        restaurantId = r.id;
+        const { data: m, error: menuError } = await supabase
+          .from("menu_items").select("*").eq("restaurant_id", r.id).order("category").order("name");
+        if (!active) return;
+        if (menuError) {
+          console.error("Unable to load restaurant menu:", menuError.message);
+          setLoadError("This menu could not be loaded. Please refresh and try again.");
+          setLoading(false);
+          return;
+        }
+        setItems((m as MenuItem[]) ?? []);
+        setLoading(false);
+      } catch (error) {
+        if (!active) return;
+        console.error("Unable to load restaurant menu:", error);
+        setLoadError("This menu could not be loaded. Please refresh and try again.");
+        setLoading(false);
+      }
+    };
+    void loadMenu();
 
     // Real-time subscription on menu changes
     const channel = supabase
@@ -90,15 +120,21 @@ const RestaurantMenu = () => {
   }, [items]);
 
   const handleAdd = (item: MenuItem) => {
-    if (!restaurant) return;
+    if (!restaurant || !user) return;
     if (!item.is_available) return;
+    if (!restaurant.is_open) {
+      toast.error(`${restaurant.name} is currently closed`);
+      return;
+    }
     const differentVendor = cart.items.length > 0 && cart.items[0].restaurantId !== restaurant.id;
-    if (differentVendor) {
+    const differentUniversity = cart.items.length > 0 && cart.universityId !== restaurant.university_id;
+    if (differentVendor || differentUniversity) {
       toast.warning(`Cart cleared — switching to ${restaurant.name}`);
     }
-    cart.addItem({
+    cart.addItem(user.id, {
       id: item.id, name: item.name, price: Number(item.price),
       restaurantId: restaurant.id, restaurantName: restaurant.name,
+      universityId: restaurant.university_id, isAvailable: item.is_available,
     });
     toast.success(`Added ${item.name}`);
   };
@@ -108,6 +144,17 @@ const RestaurantMenu = () => {
       <div className="min-h-screen bg-background">
         <TopBar />
         <div className="flex justify-center py-20"><Loader2 className="h-6 w-6 animate-spin text-forest" /></div>
+      </div>
+    );
+  }
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-background">
+        <TopBar />
+        <div className="container py-20 text-center">
+          <p role="alert" className="text-destructive">{loadError}</p>
+          <Button asChild variant="link"><Link to="/">Go back</Link></Button>
+        </div>
       </div>
     );
   }
@@ -146,6 +193,11 @@ const RestaurantMenu = () => {
             <div>
               <h1 className="font-display text-2xl font-bold sm:text-3xl">{restaurant.name}</h1>
               <p className="text-sm text-primary-foreground/70">{restaurant.cuisine}</p>
+              {!restaurant.is_open && (
+                <Badge variant="outline" className="mt-2 border-primary-foreground/40 text-primary-foreground">
+                  Currently closed
+                </Badge>
+              )}
             </div>
           </div>
         </div>
@@ -189,7 +241,7 @@ const RestaurantMenu = () => {
                     </div>
                     <Button
                       onClick={() => handleAdd(item)}
-                      disabled={unavailable}
+                      disabled={unavailable || !restaurant.is_open}
                       variant="cta" size="sm" className="shrink-0"
                     >
                       <Plus className="h-4 w-4" />
