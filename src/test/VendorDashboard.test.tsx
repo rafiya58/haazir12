@@ -138,7 +138,6 @@ describe("VendorDashboard menu management", () => {
     expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "false");
   });
 
-
   it("shows a helpful message when the menu is empty", async () => {
     mocks.results.menu_items = { data: [], error: null };
     render(<VendorDashboard />);

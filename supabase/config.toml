@@ -1,4 +1,4 @@
-project_id = "gyhggvutqjjbhtujncwn"
+project_id = "aystifcwooplbutaibtx"
 
 [auth.email]
 enable_confirmations = true
@@ -8,5 +8,5 @@ subject = "Verify your Haazir account"
 content_path = "./supabase/templates/confirmation.html"
 
 [auth.email.template.invite]
-subject = "Your Haazir invitation"
+subject = "You're invited to join Haazir!"
 content_path = "./supabase/templates/invite.html"
