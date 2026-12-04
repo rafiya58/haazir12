@@ -11,6 +11,56 @@ const jsonError = (error: string, status: number, code = "REQUEST_FAILED") =>
 
 const emailRegex = /^[^\s@]+@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const userPageSize = 1000;
+const productionSiteOrigin = "https://haazirpickup.netlify.app";
+const isLocalHost = (hostname: string) =>
+  hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "kong";
+
+const resolveSiteOrigin = (supabaseUrl: string, siteUrlValue: string | undefined, requestOrigin: string | null) => {
+  let localDevelopment: boolean;
+  try {
+    localDevelopment = isLocalHost(new URL(supabaseUrl).hostname);
+  } catch {
+    throw new Error("SUPABASE_URL is invalid");
+  }
+
+  let localRequestOrigin: string | undefined;
+  if (localDevelopment && requestOrigin) {
+    try {
+      const requestUrl = new URL(requestOrigin);
+      if (isLocalHost(requestUrl.hostname)) localRequestOrigin = requestOrigin;
+    } catch {
+      // Ignore invalid request origins; a configured SITE_URL may still be used.
+    }
+  }
+
+  const configuredOrigin = siteUrlValue ?? localRequestOrigin;
+  if (!configuredOrigin) {
+    throw new Error(localDevelopment
+      ? "SITE_URL or a local request origin is required for local development"
+      : `Production SITE_URL must be set to ${productionSiteOrigin}`);
+  }
+
+  let siteUrl: URL;
+  try {
+    siteUrl = new URL(configuredOrigin);
+  } catch {
+    throw new Error("SITE_URL is invalid");
+  }
+
+  if (!localDevelopment && siteUrl.origin !== productionSiteOrigin) {
+    throw new Error(`Production SITE_URL must be set to ${productionSiteOrigin}`);
+  }
+  if (
+    localDevelopment
+    && siteUrl.protocol !== "https:"
+    && !(siteUrl.protocol === "http:" && isLocalHost(siteUrl.hostname))
+  ) {
+    throw new Error("Local SITE_URL must use HTTPS or a localhost URL");
+  }
+
+  return siteUrl.origin;
+};
+
 const describeError = (error: unknown) => {
   const fields = ["name", "message", "status", "code", "details", "hint", "error_description", "error_code"];
   const source = typeof error === "object" && error !== null
@@ -78,6 +128,14 @@ Deno.serve(async (request) => {
       !serviceRoleKey && "SUPABASE_SERVICE_ROLE_KEY",
     ].filter(Boolean);
     logFailure("Supabase environment validation", `Missing variables: ${missingVariables.join(", ")}`);
+    return jsonError("The invitation service is temporarily unavailable. Please try again.", 500, "INTERNAL_ERROR");
+  }
+
+  let siteOrigin: string;
+  try {
+    siteOrigin = resolveSiteOrigin(supabaseUrl, configuredSiteUrl, origin);
+  } catch (error) {
+    logFailure("Invitation redirect validation", error);
     return jsonError("The invitation service is temporarily unavailable. Please try again.", 500, "INTERNAL_ERROR");
   }
 
@@ -208,8 +266,7 @@ Deno.serve(async (request) => {
   }
   console.info("[invite-campus-admin] University creation succeeded", { universityId: campus.id });
 
-  const siteUrl = configuredSiteUrl ?? origin ?? supabaseUrl;
-  const redirectTo = `${siteUrl.replace(/\/+$/, "")}/set-password`;
+  const redirectTo = `${siteOrigin}/set-password`;
   console.info("[invite-campus-admin] Invitation API call starting", {
     universityId: campus.id,
     adminEmailDomain: adminEmail.split("@")[1] ?? null,

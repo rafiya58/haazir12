@@ -86,6 +86,23 @@ const loginSchema = z.object({
   password: z.string().min(1, "Password required").max(72),
 });
 
+const duplicateEmailErrorMessage = "An account with this email already exists. Please log in or use another email address.";
+const isDuplicateEmailError = (error: unknown) => {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as { code?: unknown; message?: unknown };
+  if (
+    typeof candidate.code === "string"
+    && ["email_exists", "user_already_exists", "email_already_exists"].includes(candidate.code.toLowerCase())
+  ) return true;
+  if (typeof candidate.message !== "string") return false;
+  if (
+    /\b(?:email|users_email)[\w$]*\b/i.test(candidate.message)
+    && /\b(?:duplicate|unique)\b/i.test(candidate.message)
+  ) return true;
+  return /\b(?:email|user)\b.{0,80}\b(?:already|exists|registered|taken|duplicate)\b|\b(?:already|exists|registered|taken|duplicate)\b.{0,80}\b(?:email|user)\b/i
+    .test(candidate.message);
+};
+
 const recoveryEmailSchema = z.object({
   email: z.string().trim().email("Enter a valid email").max(255),
 });
@@ -275,10 +292,10 @@ const Auth = () => {
         },
       });
       if (error) {
-        if (accountType === "vendor" && /already registered|already exists/i.test(error.message)) {
+        if (isDuplicateEmailError(error)) {
           setLoginEmail(parsedEmail);
           setAuthTab("login");
-          toast.error("This email is already registered. Please use the existing-user vendor invitation option.");
+          toast.error(duplicateEmailErrorMessage);
           return;
         }
         toast.error(error.message);
@@ -299,7 +316,9 @@ const Auth = () => {
       setSignupOtpPending(true);
       toast.success("Check your email for a verification code.");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Unable to create your account.");
+      toast.error(isDuplicateEmailError(error)
+        ? duplicateEmailErrorMessage
+        : error instanceof Error ? error.message : "Unable to create your account.");
     } finally {
       setLoading(false);
     }
