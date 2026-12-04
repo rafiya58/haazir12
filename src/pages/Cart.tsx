@@ -15,6 +15,8 @@ import imageCompression from "browser-image-compression";
 
 const SERVICE_FEE = 25;
 const MIN_LEAD_MIN = 15;
+const PICKUP_TIME_BUFFER_MIN = 5;
+const CLIENT_MIN_LEAD_MIN = MIN_LEAD_MIN + PICKUP_TIME_BUFFER_MIN;
 const SLOT_INTERVAL_MIN = 5;
 const MAX_LOOKAHEAD_MIN = 120;
 
@@ -142,7 +144,7 @@ const Cart = () => {
   }, [cartMatchesStudent, cartUniversityId, itemIds, updateCartItem, vendorId]);
 
   const slots = useMemo(() => {
-    const earliest = ceilToInterval(new Date(now.getTime() + MIN_LEAD_MIN * 60_000), SLOT_INTERVAL_MIN);
+    const earliest = ceilToInterval(new Date(now.getTime() + CLIENT_MIN_LEAD_MIN * 60_000), SLOT_INTERVAL_MIN);
     const out: Date[] = [];
     const latest = now.getTime() + MAX_LOOKAHEAD_MIN * 60_000;
     for (let slot = earliest.getTime(); slot <= latest; slot += SLOT_INTERVAL_MIN * 60_000) {
@@ -218,6 +220,15 @@ const Cart = () => {
       return;
     }
     if (!pickupIso) { toast.error("Please pick a pickup time"); return; }
+    if (new Date(pickupIso).getTime() < Date.now() + CLIENT_MIN_LEAD_MIN * 60_000) {
+      const earliestPickup = ceilToInterval(
+        new Date(Date.now() + CLIENT_MIN_LEAD_MIN * 60_000),
+        SLOT_INTERVAL_MIN,
+      );
+      setPickupIso(earliestPickup.toISOString());
+      toast.error(`Pickup time must be at least ${CLIENT_MIN_LEAD_MIN} minutes from now. Choose the updated time and try again.`);
+      return;
+    }
     if (!proofUrl || proofTotal !== total) {
       toast.error("Please upload a payment receipt for the current total");
       return;
@@ -316,7 +327,7 @@ const Cart = () => {
             Pickup time
           </Label>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Earliest slot is {MIN_LEAD_MIN} minutes from now. Slots refresh automatically.
+            Earliest slot is {CLIENT_MIN_LEAD_MIN} minutes from now. Slots refresh automatically.
           </p>
           <Select value={pickupIso} onValueChange={setPickupIso}>
             <SelectTrigger id="pickup-time" className="mt-3">
