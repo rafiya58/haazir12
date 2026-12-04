@@ -8,6 +8,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { CheckCircle2, Clock, ChefHat, Bell, Loader2, ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/AuthContext";
+import { formatPickupTime } from "@/lib/pickupTime";
 
 interface Order {
   id: string; status: string; total: number; pickup_code: string; notes: string | null; created_at: string; restaurant_id: string; pickup_time: string | null; service_fee: number;
@@ -211,7 +212,7 @@ const OrderConfirmation = () => {
         <p className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
           <Clock className="h-3 w-3" />
           {order.pickup_time
-            ? `Pickup at ${new Date(order.pickup_time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
+            ? `Pickup at ${formatPickupTime(order.pickup_time)} (Pakistan time)`
             : "Estimated pickup in 8–12 minutes"}
         </p>
       </section>

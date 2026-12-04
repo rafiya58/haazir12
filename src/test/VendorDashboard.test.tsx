@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   deletes: [] as { table: string; id: string }[],
   updateError: null as { message: string } | null,
   deleteError: null as { message: string } | null,
+  functionInvocations: [] as { name: string; options: unknown }[],
+  functionError: null as { message: string } | null,
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
 }));
@@ -77,6 +79,12 @@ vi.mock("@/integrations/supabase/client", () => {
           return this;
         },
       }),
+      functions: {
+        invoke: async (name: string, options: unknown) => {
+          mocks.functionInvocations.push({ name, options });
+          return { error: mocks.functionError };
+        },
+      },
       removeChannel: vi.fn(),
     },
   };
@@ -104,8 +112,32 @@ describe("VendorDashboard menu management", () => {
     mocks.deletes = [];
     mocks.updateError = null;
     mocks.deleteError = null;
+    mocks.functionInvocations = [];
+    mocks.functionError = null;
     mocks.toastError.mockReset();
     mocks.toastSuccess.mockReset();
+  });
+
+  it("shows pickup times in Pakistan time", async () => {
+    mocks.results.orders = {
+      data: [{
+        id: "order-id",
+        status: "pending",
+        total: 45,
+        pickup_code: "ABC123",
+        notes: null,
+        created_at: "2026-12-04T10:00:00.000Z",
+        pickup_time: "2026-12-04T16:20:00.000Z",
+        payment_proof_url: null,
+        student_id: "student-id",
+        order_items: [],
+      }],
+      error: null,
+    };
+
+    render(<VendorDashboard />);
+
+    expect(await screen.findByText("Pickup at 21:20 (Pakistan time)")).toBeInTheDocument();
   });
 
   it("saves menu item name and price while keeping availability controls working", async () => {
@@ -118,6 +150,7 @@ describe("VendorDashboard menu management", () => {
     expect(menuTab).toHaveAttribute("aria-selected", "true");
 
     fireEvent.change(screen.getByRole("textbox", { name: "Name for Test Dish" }), { target: { value: "Updated Dish" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Ingredients for Test Dish" }), { target: { value: "Chicken, herbs" } });
     const itemPrice = screen.getByRole("spinbutton", { name: "Price for Test Dish" });
     fireEvent.change(itemPrice, { target: { value: "25" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -126,7 +159,7 @@ describe("VendorDashboard menu management", () => {
     await waitFor(() => expect(mocks.updates).toHaveLength(2));
     expect(mocks.updates).toContainEqual({
       table: "menu_items",
-      values: { name: "Updated Dish", price: 25 },
+      values: { name: "Updated Dish", price: 25, description: "Chicken, herbs" },
       id: "menu-item-id",
     });
     expect(mocks.updates).toContainEqual({
@@ -184,5 +217,35 @@ describe("VendorDashboard menu management", () => {
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith(mocks.deleteError?.message));
     expect(screen.getByRole("textbox", { name: "Name for Test Dish" })).toHaveValue("Test Dish");
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("requests customer email delivery after an accepted status update", async () => {
+    mocks.results.orders = {
+      data: [{
+        id: "order-id",
+        status: "pending",
+        total: 45,
+        pickup_code: "ABC123",
+        notes: null,
+        created_at: "2026-12-04T10:00:00.000Z",
+        pickup_time: null,
+        payment_proof_url: null,
+        student_id: "student-id",
+        order_items: [],
+      }],
+      error: null,
+    };
+    render(<VendorDashboard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Start preparing" }));
+
+    await waitFor(() => expect(mocks.functionInvocations).toEqual([{
+      name: "order-status-email",
+      options: { body: { order_id: "order-id" } },
+    }]));
+    expect(mocks.updates).toContainEqual({
+      table: "orders",
+      values: { status: "preparing" },
+      id: "order-id",
+    });
   });
 });

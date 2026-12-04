@@ -2,6 +2,7 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { TopBar } from "@/components/TopBar";
 import { useAuth } from "@/context/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
+import { formatPickupTime } from "@/lib/pickupTime";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -101,7 +102,7 @@ const VendorDashboard = () => {
     }
   };
 
-  const updateMenuItem = async (item: MenuItem, name: string, rawPrice: string) => {
+  const updateMenuItem = async (item: MenuItem, name: string, rawPrice: string, description: string) => {
     const updatedName = name.trim();
     const price = Number(rawPrice);
     if (!updatedName) {
@@ -115,13 +116,13 @@ const VendorDashboard = () => {
 
     const { error } = await supabase
       .from("menu_items")
-      .update({ name: updatedName, price })
+      .update({ name: updatedName, price, description: description.trim() || null })
       .eq("id", item.id);
     if (error) {
       toast.error("Unable to save menu item changes. Please try again.");
     } else {
       setMenu((previous) => previous.map((menuItem) => (
-        menuItem.id === item.id ? { ...menuItem, name: updatedName, price } : menuItem
+        menuItem.id === item.id ? { ...menuItem, name: updatedName, price, description: description.trim() || null } : menuItem
       )));
       toast.success("Menu item updated.");
     }
@@ -233,7 +234,16 @@ const VendorDashboard = () => {
   const updateOrderStatus = async (id: string, status: "pending" | "preparing" | "ready" | "completed" | "cancelled") => {
     const { error } = await supabase.from("orders").update({ status }).eq("id", id);
     if (error) toast.error(error.message);
-    else toast.success(`Order marked ${status}`);
+    else {
+      toast.success(`Order marked ${status}`);
+      void supabase.functions.invoke("order-status-email", {
+        body: { order_id: id },
+      }).then(({ error: emailError }) => {
+        if (emailError) console.error("Unable to send customer order email:", emailError.message);
+      }).catch((emailError: unknown) => {
+        console.error("Unable to invoke customer order email service:", emailError);
+      });
+    }
   };
 
   const verify = (code: string) => {
@@ -322,7 +332,7 @@ const VendorDashboard = () => {
                         <p className="text-xs text-muted-foreground">Ordered {new Date(o.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p>
                         {o.pickup_time && (
                           <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-forest/10 px-2 py-0.5 text-xs font-semibold text-forest">
-                            <Clock className="h-3 w-3" /> Pickup at {new Date(o.pickup_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                            <Clock className="h-3 w-3" /> Pickup at {formatPickupTime(o.pickup_time)} (Pakistan time)
                           </p>
                         )}
                       </div>
@@ -379,7 +389,7 @@ const VendorDashboard = () => {
           <TabsContent value="menu" className="mt-5 space-y-3">
             <Card className="p-4 sm:p-5">
               <h2 className="font-display text-lg font-bold text-navy">Add a menu item</h2>
-              <p className="mb-4 text-sm text-muted-foreground">Add an item and its price. Description and photo are optional.</p>
+              <p className="mb-4 text-sm text-muted-foreground">Add an item and its price. Ingredients and photo are optional.</p>
               <form onSubmit={addMenuItem} className="space-y-4">
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
@@ -401,8 +411,8 @@ const VendorDashboard = () => {
                   </div>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="menu-item-description">Description (optional)</Label>
-                  <Textarea id="menu-item-description" value={newItemDescription} onChange={(event) => setNewItemDescription(event.target.value)} placeholder="Tell customers what's in this item" rows={3} maxLength={500} />
+                  <Label htmlFor="menu-item-description">Ingredients (optional)</Label>
+                  <Textarea id="menu-item-description" value={newItemDescription} onChange={(event) => setNewItemDescription(event.target.value)} placeholder="List the ingredients in this item" rows={3} maxLength={500} />
                 </div>
                 <Button type="submit" variant="cta" disabled={addingItem}>
                   {addingItem ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
@@ -425,7 +435,12 @@ const VendorDashboard = () => {
                   onSubmit={(event) => {
                     event.preventDefault();
                     const formData = new FormData(event.currentTarget);
-                    void updateMenuItem(item, String(formData.get("name") ?? ""), String(formData.get("price") ?? ""));
+                    void updateMenuItem(
+                      item,
+                      String(formData.get("name") ?? ""),
+                      String(formData.get("price") ?? ""),
+                      String(formData.get("description") ?? ""),
+                    );
                   }}
                 >
                   <div className="min-w-0 flex-1">
@@ -439,7 +454,18 @@ const VendorDashboard = () => {
                     />
                     <p className="mt-1 text-xs text-muted-foreground">{item.category}</p>
                   </div>
-                  {item.description && <p className="mt-1 w-full text-xs text-muted-foreground">{item.description}</p>}
+                  <div className="w-full space-y-1">
+                    <Label htmlFor={`menu-item-description-${item.id}`} className="text-xs text-muted-foreground">Ingredients (optional)</Label>
+                    <Textarea
+                      id={`menu-item-description-${item.id}`}
+                      name="description"
+                      aria-label={`Ingredients for ${item.name}`}
+                      defaultValue={item.description ?? ""}
+                      placeholder="List the ingredients in this item"
+                      rows={2}
+                      maxLength={500}
+                    />
+                  </div>
                   <div className="flex items-center gap-2">
                     <span className="text-xs text-muted-foreground">Rs</span>
                     <Input

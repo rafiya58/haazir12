@@ -7,6 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { supabase } from "@/integrations/supabase/client";
+import { passwordUpdateAttributes } from "@/lib/passwordUpdate";
 import { z } from "zod";
 
 const passwordSchema = z.string().min(8, "Password must be at least 8 characters").max(72);
@@ -62,7 +63,13 @@ const ResetPassword = () => {
 
     setSaving(true);
     try {
-      const { error } = await supabase.auth.updateUser({ password: parsed.data });
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError || !user) {
+        toast.error(userError?.message ?? "The reset session is no longer available. Request a new reset link.");
+        return;
+      }
+
+      const { error } = await supabase.auth.updateUser(passwordUpdateAttributes(parsed.data, user));
       if (error) {
         toast.error(error.message);
         return;

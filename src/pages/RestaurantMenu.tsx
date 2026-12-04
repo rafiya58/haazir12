@@ -235,7 +235,7 @@ const RestaurantMenu = () => {
                         {unavailable && <Badge variant="outline" className="border-destructive/40 text-destructive">Sold out</Badge>}
                       </div>
                       {item.description && (
-                        <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{item.description}</p>
+                        <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground"><span className="font-medium">Ingredients:</span> {item.description}</p>
                       )}
                       <p className="mt-1 text-sm font-bold text-forest">Rs {Number(item.price).toFixed(0)}</p>
                     </div>

@@ -12,6 +12,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { Minus, Plus, Trash2, Loader2, ShoppingBag, Clock, Upload, CheckCircle2, Copy } from "lucide-react";
 import { toast } from "sonner";
 import imageCompression from "browser-image-compression";
+import { formatPickupTime } from "@/lib/pickupTime";
+import { clearCheckoutDraft, loadCheckoutDraft, saveCheckoutDraft } from "@/lib/checkoutDraft";
 
 const SERVICE_FEE = 25;
 const MIN_LEAD_MIN = 15;
@@ -30,21 +32,22 @@ const ceilToInterval = (d: Date, intervalMin: number) => {
   const ms = intervalMin * 60 * 1000;
   return new Date(Math.ceil(d.getTime() / ms) * ms);
 };
-const formatSlot = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const formatSlot = (d: Date) => formatPickupTime(d);
 
 const Cart = () => {
   const navigate = useNavigate();
   const cart = useCart();
   const { user, studentUniversityIds } = useAuth();
-  const [notes, setNotes] = useState("");
+  const [restoredDraft] = useState(() => loadCheckoutDraft(user?.id ?? null));
+  const [notes, setNotes] = useState(restoredDraft.notes);
   const [submitting, setSubmitting] = useState(false);
-  const [pickupIso, setPickupIso] = useState<string>("");
+  const [pickupIso, setPickupIso] = useState(restoredDraft.pickupIso);
   const [now, setNow] = useState(() => new Date());
 
   // Payment proof state
-  const [proofPreview, setProofPreview] = useState<string | null>(null);
-  const [proofUrl, setProofUrl] = useState<string | null>(null);
-  const [proofTotal, setProofTotal] = useState<number | null>(null);
+  const [proofPreview, setProofPreview] = useState<string | null>(restoredDraft.proofUrl);
+  const [proofUrl, setProofUrl] = useState<string | null>(restoredDraft.proofUrl);
+  const [proofTotal, setProofTotal] = useState<number | null>(restoredDraft.proofTotal);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [menuChecking, setMenuChecking] = useState(true);
@@ -75,6 +78,11 @@ const Cart = () => {
   useEffect(() => {
     if (cartItemCount > 0 && !cartMatchesStudent) clearCart();
   }, [cartItemCount, cartMatchesStudent, clearCart]);
+
+  useEffect(() => {
+    if (!user || !cartMatchesStudent) return;
+    saveCheckoutDraft(user.id, { notes, pickupIso, proofUrl, proofTotal });
+  }, [cartMatchesStudent, notes, pickupIso, proofTotal, proofUrl, user]);
 
   useEffect(() => {
     return () => {
@@ -246,6 +254,7 @@ const Cart = () => {
       if (error) throw error;
       if (!orderId) throw new Error("The order could not be confirmed. Please try again.");
 
+      clearCheckoutDraft(user.id);
       cart.clear();
       toast.success("Order placed!");
       navigate(`/order/${orderId}`);
@@ -324,7 +333,7 @@ const Cart = () => {
         <Card className="mt-4 p-4">
           <Label htmlFor="pickup-time" className="flex items-center gap-1.5 text-sm font-semibold text-navy">
             <Clock className="h-4 w-4 text-forest" />
-            Pickup time
+            Pickup time (Pakistan time)
           </Label>
           <p className="mt-0.5 text-xs text-muted-foreground">
             Earliest slot is {CLIENT_MIN_LEAD_MIN} minutes from now. Slots refresh automatically.

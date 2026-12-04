@@ -12,6 +12,7 @@ import { studentSignupSchema } from "@/lib/studentSignup";
 import { toast } from "sonner";
 import { Utensils, GraduationCap, Store, Loader2, ShieldCheck } from "lucide-react";
 import { z } from "zod";
+import { passwordUpdateAttributes } from "@/lib/passwordUpdate";
 
 type AccountType = "student" | "vendor";
 type RecoveryStep = "request" | "verify" | "password";
@@ -479,7 +480,13 @@ const Auth = () => {
 
     setLoading(true);
     try {
-      const { error } = await supabase.auth.updateUser({ password: parsed.data });
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError || !user) {
+        toast.error(userError?.message ?? "The recovery session is no longer available. Request a new recovery code.");
+        return;
+      }
+
+      const { error } = await supabase.auth.updateUser(passwordUpdateAttributes(parsed.data, user));
       if (error) {
         toast.error(error.message);
         return;
